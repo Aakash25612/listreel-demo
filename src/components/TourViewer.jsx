@@ -3,67 +3,124 @@ import { Link } from 'react-router-dom';
 import { ArrowLeft, Maximize2, Share2 } from 'lucide-react';
 import { tourRooms } from '../data/mockData';
 
+function usePanBounds(canvasRef, imgRef, roomId) {
+  const [bounds, setBounds] = useState({ max: 0, imgW: 0, imgH: 0 });
+
+  const measure = useCallback(() => {
+    const canvas = canvasRef.current;
+    const img = imgRef.current;
+    if (!canvas || !img || !img.naturalWidth) return;
+
+    const cw = canvas.clientWidth;
+    const ch = canvas.clientHeight;
+    const ir = img.naturalWidth / img.naturalHeight;
+    const cr = cw / ch;
+
+    let renderW, renderH;
+    if (ir > cr) {
+      renderH = ch;
+      renderW = ch * ir;
+    } else {
+      renderW = cw;
+      renderH = cw / ir;
+    }
+
+    const panScale = 1.4;
+    renderW *= panScale;
+    renderH *= panScale;
+
+    if (renderH < ch) {
+      renderH = ch;
+      renderW = ch * ir * panScale;
+    }
+    if (renderW < cw) {
+      renderW = cw * panScale;
+      renderH = renderW / ir;
+    }
+
+    const maxPan = Math.max(0, (renderW - cw) / 2);
+    setBounds({ max: maxPan, imgW: renderW, imgH: renderH });
+  }, [canvasRef, imgRef]);
+
+  useEffect(() => {
+    const t = setTimeout(measure, 50);
+    window.addEventListener('resize', measure);
+    return () => {
+      clearTimeout(t);
+      window.removeEventListener('resize', measure);
+    };
+  }, [measure, roomId]);
+
+  return { bounds, measure };
+}
+
 export default function TourViewer({ tourId = 't1', title = 'Glass Loft · Tribeca' }) {
   const rooms = tourRooms[tourId] || tourRooms.t1;
   const [roomId, setRoomId] = useState(rooms[0].id);
   const [offset, setOffset] = useState(0);
   const [dragging, setDragging] = useState(false);
   const [showHint, setShowHint] = useState(true);
+  const [fade, setFade] = useState(false);
   const startX = useRef(0);
   const startOffset = useRef(0);
   const canvasRef = useRef(null);
+  const imgRef = useRef(null);
+
+  const { bounds, measure } = usePanBounds(canvasRef, imgRef, roomId);
+
+  useEffect(() => {
+    setOffset(0);
+  }, [roomId]);
 
   const room = rooms.find((r) => r.id === roomId) || rooms[0];
 
   const goToRoom = (id) => {
-    setRoomId(id);
-    setOffset(0);
-    setShowHint(true);
+    setFade(true);
+    setTimeout(() => {
+      setRoomId(id);
+      setOffset(0);
+      setShowHint(true);
+      setFade(false);
+    }, 180);
   };
 
   const onPointerDown = (e) => {
+    if (e.target.closest('.hotspot')) return;
     setDragging(true);
     startX.current = e.clientX;
     startOffset.current = offset;
     setShowHint(false);
+    e.currentTarget.setPointerCapture(e.pointerId);
   };
 
-  const onPointerMove = useCallback((e) => {
+  const onPointerMove = (e) => {
     if (!dragging) return;
-    const canvas = canvasRef.current;
-    const maxPan = canvas ? Math.max(0, canvas.offsetWidth * 0.35) : 200;
-    const next = startOffset.current + (e.clientX - startX.current) * 0.6;
-    setOffset(Math.max(-maxPan, Math.min(maxPan, next)));
-  }, [dragging]);
+    const next = startOffset.current + (e.clientX - startX.current);
+    setOffset(Math.max(-bounds.max, Math.min(bounds.max, next)));
+  };
 
-  const onPointerUp = () => setDragging(false);
-
-  useEffect(() => {
-    window.addEventListener('pointermove', onPointerMove);
-    window.addEventListener('pointerup', onPointerUp);
-    return () => {
-      window.removeEventListener('pointermove', onPointerMove);
-      window.removeEventListener('pointerup', onPointerUp);
-    };
-  }, [onPointerMove]);
+  const onPointerUp = (e) => {
+    setDragging(false);
+    e.currentTarget.releasePointerCapture?.(e.pointerId);
+  };
 
   return (
     <div className="viewer-page">
       <header className="viewer-top">
         <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
-          <Link to="/app" style={{ color: '#fff', opacity: 0.8 }}>
+          <Link to="/app" style={{ color: '#fff', opacity: 0.85 }}>
             <ArrowLeft size={18} />
           </Link>
           <div>
             <h2>{title}</h2>
-            <span style={{ fontSize: 12, opacity: 0.7 }}>{room.name} · 360°</span>
+            <span style={{ fontSize: 12, opacity: 0.75 }}>{room.name} · 360°</span>
           </div>
         </div>
         <div style={{ display: 'flex', gap: 8 }}>
-          <button type="button" className="btn btn-secondary btn-sm" style={{ background: 'rgba(255,255,255,0.15)', border: 'none', color: '#fff' }}>
+          <button type="button" className="btn btn-secondary btn-sm viewer-btn">
             <Share2 size={14} /> Share
           </button>
-          <button type="button" className="btn btn-secondary btn-sm" style={{ background: 'rgba(255,255,255,0.15)', border: 'none', color: '#fff' }}>
+          <button type="button" className="btn btn-secondary btn-sm viewer-btn">
             <Maximize2 size={14} />
           </button>
         </div>
@@ -73,33 +130,49 @@ export default function TourViewer({ tourId = 't1', title = 'Glass Loft · Tribe
         className="viewer-canvas"
         ref={canvasRef}
         onPointerDown={onPointerDown}
+        onPointerMove={onPointerMove}
+        onPointerUp={onPointerUp}
+        onPointerLeave={onPointerUp}
         role="presentation"
       >
         <div
-          className="panorama-wrap"
+          className={`panorama-scene${fade ? ' fading' : ''}`}
           style={{
-            transform: `translateX(calc(-25% + ${offset}px))`,
-            transition: dragging ? 'none' : 'transform 0.4s ease',
+            transform: `translate(calc(-50% + ${offset}px), -50%)`,
+            transition: dragging ? 'none' : 'transform 0.35s ease, opacity 0.18s ease',
           }}
         >
-          <img src={room.panorama} alt={room.name} draggable={false} />
+          <img
+            ref={imgRef}
+            src={room.panorama}
+            alt={room.name}
+            draggable={false}
+            onLoad={measure}
+            style={{
+              width: bounds.imgW || '100%',
+              height: bounds.imgH || '100%',
+            }}
+          />
+
+          {bounds.imgW > 0 && room.hotspots.map((h, i) => (
+            <button
+              key={i}
+              type="button"
+              className="hotspot"
+              style={{
+                left: `${(h.x / 100) * bounds.imgW}px`,
+                top: `${(h.y / 100) * bounds.imgH}px`,
+              }}
+              onClick={() => goToRoom(h.target)}
+            >
+              <span className="hotspot-icon">→</span>
+              <span className="hotspot-label">{h.label}</span>
+            </button>
+          ))}
         </div>
 
-        {room.hotspots.map((h, i) => (
-          <button
-            key={i}
-            type="button"
-            className="hotspot"
-            style={{ left: `${h.x}%`, top: `${h.y}%` }}
-            onClick={(e) => { e.stopPropagation(); goToRoom(h.target); }}
-          >
-            <span style={{ fontSize: 14 }}>→</span>
-            <span className="hotspot-label">{h.label}</span>
-          </button>
-        ))}
-
-        {showHint && (
-          <div className="viewer-hint">Drag to look around · Tap hotspots to move</div>
+        {showHint && bounds.max > 0 && (
+          <div className="viewer-hint">Drag to look around · Tap arrows to change rooms</div>
         )}
       </div>
 
